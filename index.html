@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mis almuerzos</title>
+<style>
+  :root{--main:#b4451f;--dark:#8a3315;--bg:#fff8f0;--ink:#2a1c14;--mute:#6b5648;--line:#d6c7bb;--soft:#fbe8dd}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;font-size:16px}
+  #app{max-width:480px;margin:0 auto;min-height:100vh;padding:20px 20px 40px;display:flex;flex-direction:column;gap:14px}
+  h1{margin:0;font-size:28px}
+  .mute{color:var(--mute);font-size:14px}
+  input[type=text],input[type=search],select{height:48px;border-radius:12px;border:1px solid var(--line);padding:0 14px;font-size:16px;background:#fff;color:var(--ink);width:100%}
+  button{font:inherit;cursor:pointer}
+  .btn{display:flex;align-items:center;justify-content:center;height:52px;border-radius:12px;background:var(--main);color:#fff;font-weight:700;border:0;width:100%}
+  .btn:hover{background:var(--dark)}
+  .link{background:none;border:0;color:var(--main);font-weight:600;min-height:44px;padding:0;text-align:left}
+  .chips{display:flex;flex-wrap:wrap;gap:8px}
+  .chip{min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:#fff;font-weight:600;font-size:14px;color:var(--ink)}
+  .chip.on{background:var(--main);border-color:var(--main);color:#fff}
+  .card{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#fff;border:1px solid #eaded3;border-radius:12px;padding:12px 14px;width:100%;text-align:left;color:var(--ink)}
+  .card.off{opacity:.55}
+  .card b{display:block;font-size:16px}
+  .badge{font-size:12px;font-weight:700;background:var(--soft);color:var(--dark);border-radius:8px;padding:6px 8px;white-space:nowrap}
+  label.f{display:flex;flex-direction:column;gap:8px;font-size:14px;font-weight:700}
+  .grp{display:flex;flex-direction:column;gap:8px;font-size:14px;font-weight:700}
+  .grp input{position:absolute;opacity:0;pointer-events:none}
+  .grp label{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:#fff;font-weight:600;cursor:pointer}
+  .grp input:checked+span{color:#fff}
+  .opt{position:relative;display:inline-block}
+  .opt span{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:#fff;font-weight:600;font-size:14px}
+  .opt input:checked+span{background:var(--main);border-color:var(--main);color:#fff}
+  .opt input:focus-visible+span{outline:3px solid var(--dark);outline-offset:2px}
+  .err{background:#fde8e6;color:#8a1c14;border-radius:12px;padding:12px 14px;font-size:14px}
+  .check{display:flex;align-items:center;gap:10px;min-height:44px}
+  .check input{width:22px;height:22px;accent-color:var(--main)}
+  .top{display:flex;justify-content:space-between;align-items:center}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import { getFirestore, collection, onSnapshot, addDoc, updateDoc, doc, writeBatch, query, orderBy } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBJq__anJgOdGbalm47C2rY5v5XNogH6no",
+  authDomain: "planificador-almuerzos.firebaseapp.com",
+  projectId: "planificador-almuerzos",
+  storageBucket: "planificador-almuerzos.firebasestorage.app",
+  messagingSenderId: "636075122055",
+  appId: "1:636075122055:web:3fbe15b57b9d3002458722"
+};
+const fb = initializeApp(firebaseConfig);
+const auth = getAuth(fb);
+const db = getFirestore(fb);
+
+const TIPOS = ["Menestra","Guiso","Pasta","Pescado","Especial","Puré","Salteado","Fritura"];
+const PROTEINAS = ["Pollo","Res","Cerdo","Pescado","Sin carne"];
+const PESOS = {1:"1 · Muy poco",2:"2 · Poco",3:"3 · Usado",4:"4 · Mucho"};
+
+// Lista inicial: [nombre, tipo, proteina, corte_pollo, peso]
+const NA="No aplica", SC="Sin carne";
+const INICIAL = [
+["Lentejas","Menestra",SC,NA,4],["Arverjitas partidas","Menestra",SC,NA,4],["Pallares","Menestra",SC,NA,4],
+["Garbanzo","Menestra",SC,NA,4],["Frejoles","Menestra",SC,NA,4],["Trigo","Menestra",SC,NA,2],
+["Tallarines rojos de pollo","Pasta","Pollo","Presa",3],["Tallarines rojos de atún","Pasta","Pescado",NA,4],
+["Tallarines verdes","Pasta",SC,NA,4],["Tallarines a lo Alfredo","Pasta",SC,NA,2],["Lasagna","Pasta","Res",NA,1],
+["Estofado de pollo","Guiso","Pollo","Presa",4],["Seco de pollo","Guiso","Pollo","Presa",4],
+["Picante de pollo","Guiso","Pollo","Trozos",4],["Adobo de cerdo arequipeño","Guiso","Cerdo",NA,1],
+["Olluquito","Guiso","Res",NA,2],["Locro de zapallo","Guiso",SC,NA,4],["Guiso de quinua","Guiso",SC,NA,3],
+["Caigua rellena","Guiso","Res",NA,1],["Pollo al sillao","Guiso","Pollo","Presa",4],
+["Ají de gallina","Guiso","Pollo","Trozos",4],["Cau cau de pollo","Guiso","Pollo","Trozos",4],
+["Carapulcra de chancho","Guiso","Cerdo",NA,2],["Mondonguito a la italiana","Guiso","Res",NA,1],
+["Pescado frito","Pescado","Pescado",NA,1],["Chicharrón de pescado","Pescado","Pescado",NA,2],
+["Arroz con pollo","Especial","Pollo","Presa",4],["Churrasco con ensalada rusa","Especial","Res",NA,2],
+["Pollo al horno","Especial","Pollo","Presa",3],["Pollo broaster","Especial","Pollo","Presa",2],
+["Tortilla de verduras","Especial",SC,NA,3],["Puré de papas","Puré",SC,NA,3],["Puré de espinacas","Puré",SC,NA,3],
+["Zapallito italiano relleno con pollo","Especial","Pollo","Trozos",1],["Arroz chaufa","Salteado","Pollo","Trozos",3],
+["Lomo saltado","Salteado","Res",NA,2],["Saltado de vainita con pollo","Salteado","Pollo","Trozos",4],
+["Saltado de brócoli con pollo","Salteado","Pollo","Trozos",4],["Bistec a lo pobre","Fritura","Res",NA,2],
+["Papa rellena","Fritura","Res",NA,4],["Cordon blue","Fritura","Pollo","Trozos",1]
+];
+
+const S = { user:null, comidas:[], cargado:false, busca:"", filtro:"Todos", vista:"lista", editId:null, error:"", unsub:null };
+const $app = document.getElementById("app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const norm = s => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+
+onAuthStateChanged(auth, user => {
+  S.user = user; S.error = "";
+  if (S.unsub) { S.unsub(); S.unsub = null; }
+  S.comidas = []; S.cargado = false; S.vista = "lista";
+  if (user) {
+    const q = query(collection(db, "comidas"), orderBy("nombre"));
+    S.unsub = onSnapshot(q,
+      snap => { S.comidas = snap.docs.map(d => ({ id:d.id, ...d.data() })); S.cargado = true; S.error = ""; render(); },
+      err => { S.cargado = true; S.error = err.code === "permission-denied"
+        ? "Esta cuenta de Google no tiene permiso para usar la app. Entra con la cuenta autorizada."
+        : "No se pudo leer la base de datos: " + err.message; render(); });
+  }
+  render();
+});
+
+function render() {
+  if (!S.user) return vistaLogin();
+  if (S.vista === "form") return vistaForm();
+  return vistaLista();
+}
+
+function vistaLogin() {
+  $app.innerHTML = `
+    <h1>Mis almuerzos</h1>
+    <p class="mute">Planificador de almuerzos para dos.</p>
+    ${S.error ? `<div class="err">${esc(S.error)}</div>` : ""}
+    <button class="btn" id="login">Entrar con Google</button>`;
+  document.getElementById("login").onclick = async () => {
+    try { await signInWithPopup(auth, new GoogleAuthProvider()); }
+    catch (e) { S.error = "No se pudo entrar: " + e.code; render(); }
+  };
+}
+
+function vistaLista() {
+  const tipos = ["Todos", ...TIPOS];
+  const q = norm(S.busca);
+  const lista = S.comidas.filter(c => (S.filtro === "Todos" || c.tipo === S.filtro) && norm(c.nombre || "").includes(q));
+  const activos = S.comidas.filter(c => c.activo).length;
+  $app.innerHTML = `
+    <div class="top"><div><h1>Mis comidas</h1>
+      <span class="mute">${S.comidas.length} platos · ${activos} activos</span></div>
+      <button class="link" id="salir">Salir</button></div>
+    ${S.error ? `<div class="err">${esc(S.error)}</div>` : ""}
+    <input type="search" id="busca" placeholder="Buscar plato" aria-label="Buscar plato" value="${esc(S.busca)}">
+    <div class="chips">${tipos.map(t => `<button class="chip ${t===S.filtro?"on":""}" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+    ${S.cargado && !S.error && S.comidas.length === 0 ? `<button class="btn" id="seed" style="background:#fff;color:var(--main);border:2px solid var(--main)">Cargar mis ${INICIAL.length} comidas</button>` : ""}
+    ${lista.map(c => `<button class="card ${c.activo?"":"off"}" data-id="${c.id}">
+        <span><b>${esc(c.nombre)}</b><span class="mute">${esc(c.tipo)} · ${esc(c.proteina)}${c.proteina==="Pollo"&&c.corte_pollo!==NA?" ("+esc(c.corte_pollo)+")":""}${c.activo?"":" · inactivo"}</span></span>
+        <span class="badge">Peso ${esc(c.peso)}</span></button>`).join("")}
+    ${S.cargado && S.comidas.length && !lista.length ? `<p class="mute">No hay platos con ese filtro.</p>` : ""}
+    <button class="btn" id="nuevo">+ Agregar comida</button>`;
+  document.getElementById("salir").onclick = () => signOut(auth);
+  const b = document.getElementById("busca");
+  b.oninput = () => { S.busca = b.value; const p = b.selectionStart; vistaLista(); const n = document.getElementById("busca"); n.focus(); n.setSelectionRange(p,p); };
+  $app.querySelectorAll(".chip").forEach(el => el.onclick = () => { S.filtro = el.dataset.t; vistaLista(); });
+  $app.querySelectorAll(".card").forEach(el => el.onclick = () => { S.editId = el.dataset.id; S.vista = "form"; S.error = ""; render(); });
+  document.getElementById("nuevo").onclick = () => { S.editId = null; S.vista = "form"; S.error = ""; render(); };
+  const seed = document.getElementById("seed");
+  if (seed) seed.onclick = async () => {
+    seed.disabled = true; seed.textContent = "Cargando…";
+    try {
+      const batch = writeBatch(db);
+      INICIAL.forEach(([nombre,tipo,proteina,corte_pollo,peso]) =>
+        batch.set(doc(collection(db, "comidas")), { nombre, momento:"Almuerzo", tipo, proteina, corte_pollo, peso, activo:true }));
+      await batch.commit();
+    } catch (e) { S.error = "No se pudo cargar: " + e.message; render(); }
+  };
+}
+
+function vistaForm() {
+  const c = S.editId ? S.comidas.find(x => x.id === S.editId) : null;
+  const v = c || { nombre:"", tipo:"Guiso", proteina:"Pollo", corte_pollo:"Presa", peso:3, activo:true };
+  const radios = (name, items, sel) => items.map(([val,label]) =>
+    `<label class="opt"><input type="radio" name="${name}" value="${esc(val)}" ${String(val)===String(sel)?"checked":""}><span>${esc(label)}</span></label>`).join("");
+  $app.innerHTML = `
+    <button class="link" id="volver">← Mis comidas</button>
+    <h1>${c ? "Editar comida" : "Agregar comida"}</h1>
+    ${S.error ? `<div class="err">${esc(S.error)}</div>` : ""}
+    <label class="f">Nombre<input type="text" id="nombre" value="${esc(v.nombre)}" autocomplete="off"></label>
+    <label class="f">Tipo de preparación<select id="tipo">${TIPOS.map(t => `<option ${t===v.tipo?"selected":""}>${esc(t)}</option>`).join("")}</select></label>
+    <div class="grp">Proteína<div class="chips">${radios("proteina", PROTEINAS.map(p=>[p,p]), v.proteina)}</div></div>
+    <div class="grp" id="corteBox">Corte de pollo<div class="chips">${radios("corte", [["Presa","Presa"],["Trozos","Trozos"]], v.corte_pollo === "Trozos" ? "Trozos" : "Presa")}</div></div>
+    <div class="grp">Peso (qué tan seguido sale)<div class="chips">${radios("peso", Object.entries(PESOS), v.peso)}</div></div>
+    <label class="check"><input type="checkbox" id="activo" ${v.activo?"checked":""}>Activo (puede salir en el calendario)</label>
+    <button class="btn" id="guardar">Guardar</button>`;
+  const corteBox = document.getElementById("corteBox");
+  const toggleCorte = () => { corteBox.style.display = $app.querySelector('input[name=proteina]:checked').value === "Pollo" ? "" : "none"; };
+  $app.querySelectorAll('input[name=proteina]').forEach(r => r.onchange = toggleCorte);
+  toggleCorte();
+  document.getElementById("volver").onclick = () => { S.vista = "lista"; S.error = ""; render(); };
+  document.getElementById("guardar").onclick = async () => {
+    const nombre = document.getElementById("nombre").value.trim();
+    if (!nombre) { S.error = "Escribe el nombre de la comida."; vistaForm(); return; }
+    const proteina = $app.querySelector('input[name=proteina]:checked').value;
+    const datos = {
+      nombre, momento:"Almuerzo",
+      tipo: document.getElementById("tipo").value,
+      proteina,
+      corte_pollo: proteina === "Pollo" ? $app.querySelector('input[name=corte]:checked').value : NA,
+      peso: Number($app.querySelector('input[name=peso]:checked').value),
+      activo: document.getElementById("activo").checked
+    };
+    try {
+      if (c) await updateDoc(doc(db, "comidas", c.id), datos); else await addDoc(collection(db, "comidas"), datos);
+      S.vista = "lista"; S.error = ""; render();
+    } catch (e) { S.error = "No se pudo guardar: " + e.message; vistaForm(); }
+  };
+}
+</script>
+</body>
+</html>
