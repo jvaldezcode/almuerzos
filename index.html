@@ -36,6 +36,25 @@
   .check{display:flex;align-items:center;gap:10px;min-height:44px}
   .check input{width:22px;height:22px;accent-color:var(--main)}
   .top{display:flex;justify-content:space-between;align-items:center}
+  .nav{position:sticky;bottom:0;display:flex;background:#fff;border-top:1px solid #eaded3;margin:auto -20px 0;}
+  .nav button{flex:1;background:none;border:0;padding:20px 0;font-size:14px;color:var(--mute);min-height:44px}
+  .nav button.on{color:var(--main);font-weight:700}
+  .sec{background:#fff;border:1px solid #eaded3;border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+  .rule{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+  .stp{display:inline-flex;align-items:center;gap:6px;font-weight:700}
+  .stp button{width:44px;height:44px;border-radius:22px;border:1px solid var(--line);background:#fff;font-size:20px;color:var(--ink)}
+  .stp span{min-width:18px;text-align:center}
+  .semana{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;margin:0 -10px}
+  .cap::first-letter{text-transform:uppercase}
+  .dow{font-size:12px;font-weight:700;color:var(--mute);text-align:center}
+  .dia{min-height:76px;border-radius:8px;border:1px solid #eaded3;background:#fff;padding:3px;text-align:left;display:flex;flex-direction:column;gap:2px;color:var(--ink);overflow:hidden}
+  .dia.fin{background:#fbeee3}
+  .dia i{font-style:normal;font-size:11px;font-weight:700;color:var(--mute)}
+  .dia span{font-size:10px;line-height:1.2;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}
+  .vacio{border:0;background:none;min-height:0}
+  .fila{display:flex;justify-content:space-between;gap:12px;align-items:center;background:#fff;border:1px solid #eaded3;border-radius:12px;padding:10px 14px;width:100%;text-align:left;color:var(--ink);min-height:48px}
+  .aviso{background:#fff3d6;color:#6b4a00;border-radius:12px;padding:10px 14px;font-size:14px}
+  .btn2{display:flex;align-items:center;justify-content:center;height:48px;border-radius:12px;background:#fff;color:var(--main);font-weight:700;border:2px solid var(--main);width:100%}
 </style>
 </head>
 <body>
@@ -44,7 +63,7 @@
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
-import { getFirestore, collection, onSnapshot, addDoc, updateDoc, doc, writeBatch, query, orderBy } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import { getFirestore, collection, onSnapshot, addDoc, updateDoc, doc, writeBatch, query, orderBy, setDoc, getDoc } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyBJq__anJgOdGbalm47C2rY5v5XNogH6no",
@@ -85,30 +104,286 @@ const INICIAL = [
 ["Papa rellena","Fritura","Res",NA,4],["Cordon blue","Fritura","Pollo","Trozos",1]
 ];
 
-const S = { user:null, comidas:[], cargado:false, busca:"", filtro:"Todos", vista:"lista", editId:null, error:"", unsub:null };
+
+// ==== LOGICA
+const REGLAS_DEF = [
+  {id:"menestra",nombre:"Menestra",min:1,max:2},
+  {id:"presa",nombre:"Pollo en presa",min:1,max:2},
+  {id:"trozos",nombre:"Pollo en trozos",min:1,max:2},
+  {id:"otra",nombre:"Otra carne (res, cerdo, pescado)",min:1,max:2},
+  {id:"sin",nombre:"Sin carne",min:1,max:1}
+];
+const MATCH = {
+  menestra:c=>c.tipo==="Menestra",
+  presa:c=>c.proteina==="Pollo"&&c.corte_pollo==="Presa",
+  trozos:c=>c.proteina==="Pollo"&&c.corte_pollo==="Trozos",
+  otra:c=>["Res","Cerdo","Pescado"].includes(c.proteina),
+  sin:c=>c.proteina==="Sin carne"&&c.tipo!=="Menestra",
+  libre:()=>true
+};
+const DIAS_ESPERA = 15;
+const pad = n => String(n).padStart(2,"0");
+const utc = f => { const [y,m,d] = f.split("-").map(Number); return Date.UTC(y,m-1,d)/86400000; };
+const shuffle = a => { a = a.slice(); for (let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; };
+
+function slotsSemana(n, reglas) {
+  const cnt = {}; let total = 0;
+  reglas.forEach(r => { const mn = n===7 ? r.min : Math.round(r.min*n/7); cnt[r.id]=mn; total+=mn; });
+  while (total > n) {
+    const ids = Object.keys(cnt).filter(k=>cnt[k]>0);
+    cnt[ids[Math.floor(Math.random()*ids.length)]]--; total--;
+  }
+  shuffle(reglas).forEach(r => {
+    const mx = n===7 ? r.max : Math.max(cnt[r.id], Math.ceil(r.max*n/7));
+    while (cnt[r.id] < mx && total < n && Math.random() < 0.4) { cnt[r.id]++; total++; }
+  });
+  const slots = [];
+  Object.keys(cnt).forEach(k => { for (let i=0;i<cnt[k];i++) slots.push(k); });
+  while (slots.length < n) slots.push("libre");
+  return slots;
+}
+
+// historial: [{t: dias desde 1970, id}] de otros meses guardados
+function generarCalendario({ mes, reglas, comidas, historial }) {
+  const [y,m] = mes.split("-").map(Number);
+  const nd = new Date(y,m,0).getDate();
+  const semanas = {};
+  for (let d=1; d<=nd; d++) {
+    const dow = (new Date(y,m-1,d).getDay()+6)%7;
+    (semanas[d-dow] = semanas[d-dow] || []).push({ fecha:`${mes}-${pad(d)}`, dow });
+  }
+  const asign = [];
+  Object.entries(semanas).forEach(([sem,dias]) => {
+    const n = dias.length;
+    const slots = shuffle(slotsSemana(n, reglas));
+    const fin = dias.filter(d=>d.dow>=5), resto = dias.filter(d=>d.dow<5);
+    fin.forEach(d => {
+      const iL = slots.indexOf("libre");
+      const i = (iL >= 0 && Math.random() < 0.6) ? iL : Math.floor(Math.random()*slots.length);
+      asign.push({ fecha:d.fecha, dow:d.dow, sem, n, slot:slots.splice(i,1)[0] });
+    });
+    shuffle(slots).forEach((s,i) => asign.push({ fecha:resto[i].fecha, dow:resto[i].dow, sem, n, slot:s }));
+  });
+
+  const usadas = historial.slice();
+  const activos = comidas.filter(c => c.activo && (c.momento||"Almuerzo")==="Almuerzo");
+  const cont = {};                                   // semana -> regla -> veces
+  const catDe = c => (reglas.find(r => MATCH[r.id] && MATCH[r.id](c)) || {}).id || null;
+  const maxSem = (r,n) => n===7 ? r.max : Math.max(Math.round(r.min*n/7), Math.ceil(r.max*n/7));
+  const okDist = (id,t) => !usadas.some(u => u.id===id && Math.abs(u.t-t) < DIAS_ESPERA);
+  const okTope = (c,p) => {                          // un dia libre no debe pasar el maximo semanal
+    const cat = catDe(c); if (!cat) return true;
+    const r = reglas.find(x => x.id===cat);
+    return ((cont[p.sem]||{})[cat]||0) < maxSem(r,p.n);
+  };
+  const cands = (p, slot, tope) => activos.filter(c => MATCH[slot](c) && okDist(c.id,utc(p.fecha)) && (!tope || okTope(c,p)));
+  const elegir = (lista,fin) => {
+    const w = lista.map(c => c.peso * (fin && c.peso===1 ? 3 : 1));
+    let r = Math.random()*w.reduce((a,b)=>a+b,0);
+    for (let i=0;i<lista.length;i++){ r-=w[i]; if (r<=0) return lista[i]; }
+    return lista[lista.length-1];
+  };
+  const nombreRegla = id => (reglas.find(r=>r.id===id)||{nombre:"libre"}).nombre;
+  const dias = {}, avisos = [];
+  const pend = asign.slice();
+  while (pend.length) {
+    let bi = 0, bc = null;
+    pend.forEach((p,i) => { const c = cands(p, p.slot, p.slot==="libre"); if (!bc || c.length < bc.length) { bc = c; bi = i; } });
+    const p = pend.splice(bi,1)[0], t = utc(p.fecha);
+    let lista = bc, nota = null;
+    if (!lista.length) {
+      lista = cands(p, "libre", true);
+      nota = `${p.fecha}: no había plato disponible para "${nombreRegla(p.slot)}"; se eligió otro.`;
+    }
+    if (!lista.length) lista = cands(p, "libre", false);
+    if (!lista.length && activos.length) {
+      let mejor = -1;
+      activos.forEach(c => {
+        const d = Math.min(Infinity, ...usadas.filter(u=>u.id===c.id).map(u=>Math.abs(u.t-t)));
+        if (d > mejor) { mejor = d; lista = [c]; }
+      });
+      nota = `${p.fecha}: todos los platos estaban dentro de ${DIAS_ESPERA} días; se eligió el menos reciente.`;
+    }
+    if (!lista.length) { avisos.push(`${p.fecha}: no hay platos activos.`); continue; }
+    const c = elegir(lista, p.dow>=5);
+    dias[p.fecha] = c.id; usadas.push({ t, id:c.id });
+    const cat = catDe(c); if (cat) { cont[p.sem] = cont[p.sem]||{}; cont[p.sem][cat] = (cont[p.sem][cat]||0)+1; }
+    if (nota) avisos.push(nota);
+  }
+  return { dias, avisos };
+}
+// ==== FIN LOGICA
+
+const hoy = new Date();
+const mesSig = new Date(hoy.getFullYear(), hoy.getMonth()+1, 1);
+const S = { user:null, comidas:[], cargado:false, busca:"", filtro:"Todos", vista:"lista", editId:null, error:"", unsub:null,
+  tab:"comidas", mes:`${mesSig.getFullYear()}-${pad(mesSig.getMonth()+1)}`, reglas:JSON.parse(JSON.stringify(REGLAS_DEF)),
+  calendarios:{}, calListo:false, cal:null, modo:"reglas", ver:"cuadro", diaSel:null, sucio:false, msg:"" };
 const $app = document.getElementById("app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const norm = s => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
 
-onAuthStateChanged(auth, user => {
+onAuthStateChanged(auth, async user => {
   S.user = user; S.error = "";
-  if (S.unsub) { S.unsub(); S.unsub = null; }
-  S.comidas = []; S.cargado = false; S.vista = "lista";
+  if (S.unsub) { S.unsub.forEach(f => f()); S.unsub = null; }
+  S.comidas = []; S.cargado = false; S.vista = "lista"; S.tab = "comidas";
+  S.calendarios = {}; S.calListo = false; S.cal = null; S.modo = "reglas"; S.sucio = false; S.msg = "";
   if (user) {
     const q = query(collection(db, "comidas"), orderBy("nombre"));
-    S.unsub = onSnapshot(q,
+    const u1 = onSnapshot(q,
       snap => { S.comidas = snap.docs.map(d => ({ id:d.id, ...d.data() })); S.cargado = true; S.error = ""; render(); },
       err => { S.cargado = true; S.error = err.code === "permission-denied"
         ? "Esta cuenta de Google no tiene permiso para usar la app. Entra con la cuenta autorizada."
         : "No se pudo leer la base de datos: " + err.message; render(); });
+    const u2 = onSnapshot(collection(db, "calendarios"),
+      snap => {
+        S.calendarios = {};
+        snap.docs.forEach(d => { S.calendarios[d.id] = d.data().dias || {}; });
+        if (!S.calListo) { S.calListo = true; cargarMes(S.mes); }
+        render();
+      }, () => { S.calListo = true; });
+    S.unsub = [u1, u2];
+    try { const r = await getDoc(doc(db, "config", "reglas")); if (r.exists() && Array.isArray(r.data().reglas)) { S.reglas = r.data().reglas; render(); } } catch (e) {}
   }
   render();
 });
 
+function cargarMes(mes) {
+  S.mes = mes; S.sucio = false; S.msg = "";
+  if (S.calendarios[mes]) { S.cal = { dias:{ ...S.calendarios[mes] }, avisos:[] }; S.modo = "ver"; }
+  else { S.cal = null; S.modo = "reglas"; }
+}
+
 function render() {
   if (!S.user) return vistaLogin();
   if (S.vista === "form") return vistaForm();
+  if (S.vista === "dia") return vistaDia();
+  if (S.tab === "calendario") return vistaCalendario();
   return vistaLista();
+}
+
+function navHtml() {
+  return `<nav class="nav"><button data-tab="comidas" class="${S.tab==="comidas"?"on":""}">Comidas</button><button data-tab="calendario" class="${S.tab==="calendario"?"on":""}">Calendario</button></nav>`;
+}
+function attachNav() {
+  $app.querySelectorAll(".nav button").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.error = ""; render(); });
+}
+const nombreMes = mes => { const [y,m] = mes.split("-").map(Number); return new Date(y,m-1,1).toLocaleDateString("es-PE",{month:"long",year:"numeric"}); };
+const fmtDia = f => { const [y,m,d] = f.split("-").map(Number); return new Date(y,m-1,d).toLocaleDateString("es-PE",{weekday:"long",day:"numeric",month:"long"}); };
+const comidaPor = id => S.comidas.find(c => c.id === id);
+const historialOtros = () => {
+  const h = [];
+  Object.entries(S.calendarios).forEach(([mes,dias]) => { if (mes !== S.mes) Object.entries(dias).forEach(([f,id]) => h.push({ t:utc(f), id })); });
+  return h;
+};
+
+function vistaCalendario() {
+  const aviso = S.error ? `<div class="err">${esc(S.error)}</div>` : "";
+  const mesBox = `<label class="f">Mes<input type="month" id="mes" value="${esc(S.mes)}" style="height:48px;border-radius:12px;border:1px solid var(--line);padding:0 14px;font-size:16px;background:#fff"></label>`;
+  if (S.modo === "reglas") {
+    const stp = (i,k,v) => `<span class="stp"><button data-i="${i}" data-k="${k}" data-d="-1" aria-label="Menos">−</button><span>${v}</span><button data-i="${i}" data-k="${k}" data-d="1" aria-label="Más">+</button></span>`;
+    const sumMin = S.reglas.reduce((a,r) => a + r.min, 0);
+    $app.innerHTML = `
+      <h1>Calendario</h1>
+      ${aviso}
+      ${mesBox}
+      <div class="sec"><b>Reglas por semana</b>
+        <span class="mute">Cuántas veces puede salir cada característica en una semana.</span>
+        ${S.reglas.map((r,i) => `<div class="rule"><span>${esc(r.nombre)}</span><span style="display:flex;gap:12px;align-items:center"><span class="mute">Mín</span>${stp(i,"min",r.min)}<span class="mute">Máx</span>${stp(i,"max",r.max)}</span></div>`).join("")}
+        <span class="mute">Los mínimos suman ${sumMin} de 7 días. Los días que sobran quedan libres.</span>
+      </div>
+      ${S.cal ? `<button class="btn2" id="vercal">Ver el calendario de ${esc(nombreMes(S.mes))}</button>` : ""}
+      <button class="btn" id="generar">Generar almuerzos</button>
+      ${navHtml()}`;
+    attachNav();
+    document.getElementById("mes").onchange = e => { if (e.target.value) { cargarMes(e.target.value); render(); } };
+    $app.querySelectorAll(".stp button").forEach(b => b.onclick = () => {
+      const r = S.reglas[+b.dataset.i], k = b.dataset.k;
+      r[k] = Math.max(0, Math.min(7, r[k] + +b.dataset.d));
+      if (r.min > r.max) { if (k === "min") r.max = r.min; else r.min = r.max; }
+      vistaCalendario();
+    });
+    const vc = document.getElementById("vercal"); if (vc) vc.onclick = () => { S.modo = "ver"; render(); };
+    document.getElementById("generar").onclick = async () => {
+      if (S.cal && S.sucio && !confirm("Hay cambios sin guardar. ¿Generar de nuevo y descartarlos?")) return;
+      if (S.calendarios[S.mes] && !S.sucio && !confirm("Este mes ya está guardado. ¿Generar uno nuevo? El guardado cambiará solo si luego pulsas Guardar.")) return;
+      if (!S.comidas.some(c => c.activo)) { S.error = "Primero carga o activa algunas comidas."; return render(); }
+      S.cal = generarCalendario({ mes:S.mes, reglas:S.reglas, comidas:S.comidas, historial:historialOtros() });
+      S.sucio = true; S.modo = "ver"; S.error = ""; S.msg = "";
+      try { await setDoc(doc(db, "config", "reglas"), { reglas:S.reglas }); } catch (e) {}
+      render();
+    };
+    return;
+  }
+  // modo ver
+  const [y,m] = S.mes.split("-").map(Number);
+  const nd = new Date(y,m,0).getDate();
+  const lead = (new Date(y,m-1,1).getDay()+6)%7;
+  const dias = S.cal ? S.cal.dias : {};
+  let cuerpo = "";
+  if (S.ver === "cuadro") {
+    cuerpo = `<div class="semana">${["L","M","M","J","V","S","D"].map(x => `<div class="dow">${x}</div>`).join("")}`
+      + Array.from({length:lead}, () => `<div class="dia vacio"></div>`).join("")
+      + Array.from({length:nd}, (_,i) => {
+          const d = i+1, f = `${S.mes}-${pad(d)}`, dow = (lead+i)%7, c = comidaPor(dias[f]);
+          return `<button class="dia ${dow>=5?"fin":""}" data-f="${f}"><i>${d}</i><span>${c ? esc(c.nombre) : "—"}</span></button>`;
+        }).join("") + `</div>`;
+  } else {
+    cuerpo = Array.from({length:nd}, (_,i) => {
+      const f = `${S.mes}-${pad(i+1)}`, c = comidaPor(dias[f]);
+      return `<button class="fila" data-f="${f}"><span><b class="cap" style="display:block">${esc(fmtDia(f))}</b>${c ? esc(c.nombre) : "—"}</span><span class="badge">${c ? esc(c.tipo) : ""}</span></button>`;
+    }).join("");
+  }
+  const avisos = (S.cal.avisos || []).map(a => `<div class="aviso">${esc(a)}</div>`).join("");
+  $app.innerHTML = `
+    <div class="top"><h1 class="cap">${esc(nombreMes(S.mes))}</h1></div>
+    ${aviso}${S.msg ? `<div class="aviso" style="background:#e4f2e8;color:#1d5a30">${esc(S.msg)}</div>` : ""}${avisos}
+    <div class="chips"><button class="chip ${S.ver==="cuadro"?"on":""}" data-v="cuadro">Calendario</button><button class="chip ${S.ver==="lista"?"on":""}" data-v="lista">Lista</button></div>
+    ${cuerpo}
+    <button class="btn" id="guardar" ${S.sucio ? "" : "disabled style='opacity:.5'"}>${S.sucio ? "Guardar calendario" : "Calendario guardado"}</button>
+    <button class="btn2" id="reglas">Cambiar reglas o mes · Generar de nuevo</button>
+    ${navHtml()}`;
+  attachNav();
+  $app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { S.ver = b.dataset.v; vistaCalendario(); });
+  $app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { S.diaSel = b.dataset.f; S.vista = "dia"; render(); });
+  document.getElementById("reglas").onclick = () => { S.modo = "reglas"; S.msg = ""; render(); };
+  document.getElementById("guardar").onclick = async () => {
+    try {
+      await setDoc(doc(db, "calendarios", S.mes), { mes:S.mes, dias:S.cal.dias, actualizado:new Date().toISOString() });
+      S.sucio = false; S.error = ""; S.msg = "Calendario guardado."; render();
+    } catch (e) { S.error = "No se pudo guardar: " + e.message; render(); }
+  };
+}
+
+function vistaDia() {
+  const f = S.diaSel, actual = S.cal.dias[f];
+  const opciones = S.comidas.filter(c => c.activo || c.id === actual);
+  $app.innerHTML = `
+    <button class="link" id="volver">← Calendario</button>
+    <h1 class="cap">${esc(fmtDia(f))}</h1>
+    <label class="f">Almuerzo<select id="plato">${opciones.map(c => `<option value="${c.id}" ${c.id===actual?"selected":""}>${esc(c.nombre)}</option>`).join("")}</select></label>
+    <div id="info" class="mute"></div>
+    <div id="alerta"></div>
+    <button class="btn" id="aplicar">Aplicar</button>
+    <button class="btn2" id="cancelar">Cancelar</button>`;
+  const sel = document.getElementById("plato");
+  const revisar = () => {
+    const c = comidaPor(sel.value); if (!c) return;
+    document.getElementById("info").textContent = `${c.tipo} · ${c.proteina}${c.proteina==="Pollo"&&c.corte_pollo!=="No aplica"?" ("+c.corte_pollo+")":""} · Peso ${c.peso}`;
+    const t = utc(f), otros = [];
+    Object.entries(S.cal.dias).forEach(([ff,id]) => { if (ff !== f && id === c.id) otros.push({ t:utc(ff), ff }); });
+    historialOtros().forEach(h => { if (h.id === c.id) otros.push({ t:h.t, ff:null }); });
+    const cerca = otros.filter(o => Math.abs(o.t - t) < DIAS_ESPERA).sort((a,b) => Math.abs(a.t-t) - Math.abs(b.t-t))[0];
+    document.getElementById("alerta").innerHTML = cerca ? `<div class="aviso">Este plato sale otra vez a ${Math.abs(cerca.t - t)} días. La regla pide ${DIAS_ESPERA}.</div>` : "";
+  };
+  sel.onchange = revisar; revisar();
+  const volver = () => { S.vista = "lista"; render(); };
+  document.getElementById("volver").onclick = volver;
+  document.getElementById("cancelar").onclick = volver;
+  document.getElementById("aplicar").onclick = () => {
+    if (sel.value !== actual) { S.cal.dias[f] = sel.value; S.sucio = true; S.msg = ""; }
+    volver();
+  };
 }
 
 function vistaLogin() {
@@ -140,7 +415,9 @@ function vistaLista() {
         <span><b>${esc(c.nombre)}</b><span class="mute">${esc(c.tipo)} · ${esc(c.proteina)}${c.proteina==="Pollo"&&c.corte_pollo!==NA?" ("+esc(c.corte_pollo)+")":""}${c.activo?"":" · inactivo"}</span></span>
         <span class="badge">Peso ${esc(c.peso)}</span></button>`).join("")}
     ${S.cargado && S.comidas.length && !lista.length ? `<p class="mute">No hay platos con ese filtro.</p>` : ""}
-    <button class="btn" id="nuevo">+ Agregar comida</button>`;
+    <button class="btn" id="nuevo">+ Agregar comida</button>
+    ${navHtml()}`;
+  attachNav();
   document.getElementById("salir").onclick = () => signOut(auth);
   const b = document.getElementById("busca");
   b.oninput = () => { S.busca = b.value; const p = b.selectionStart; vistaLista(); const n = document.getElementById("busca"); n.focus(); n.setSelectionRange(p,p); };
