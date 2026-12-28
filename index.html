@@ -126,6 +126,10 @@ const MATCH = {
 // Pesos permitidos por dia (0=lunes ... 5=sabado, 6=domingo). Se prueba cada grupo en orden.
 const PESOS_DIA = dow => dow===6 ? [[1],[2]] : dow===5 ? [[2],[1]] : [[2,3,4]];
 const DIAS_ESPERA = 15;
+// Regla interna: dos platos de la misma "familia" no pueden salir en la misma semana (lunes a domingo).
+const FAMILIAS = [ { id:"arroz", es: c => /^arroz\b/.test(String(c.nombre||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim()) } ];
+const familiaDe = c => { const f = FAMILIAS.find(x => x.es(c)); return f ? f.id : null; };
+const inicioSemana = t => t - ((t+3)%7);   // t = dias desde 1970; el 1/1/1970 fue jueves
 const pad = n => String(n).padStart(2,"0");
 const utc = f => { const [y,m,d] = f.split("-").map(Number); return Date.UTC(y,m-1,d)/86400000; };
 const shuffle = a => { a = a.slice(); for (let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; };
@@ -206,7 +210,13 @@ function generarCalendario({ mes, reglas, comidas, historial }) {
     const r = reglas.find(x => x.id===cat);
     return r.per === "mes" ? ((cont.mes||{})[cat]||0) < r.max : ((cont[p.sem]||{})[cat]||0) < maxSem(r,p.n);
   };
-  const base = (p, slot, tope, pesos) => activos.filter(c => MATCH[slot](c) && okDist(c.id,utc(p.fecha)) && (!pesos || pesos.includes(c.peso)) && (!tope || okTope(c,p)));
+  const porId = Object.fromEntries(comidas.map(c => [c.id, c]));
+  const okFamilia = (c,t) => {                       // regla interna: no repetir familia (ej. arroz) en la misma semana
+    const f = familiaDe(c); if (!f) return true;
+    const w = inicioSemana(t);
+    return !usadas.some(u => inicioSemana(u.t)===w && porId[u.id] && familiaDe(porId[u.id])===f);
+  };
+  const base = (p, slot, tope, pesos) => activos.filter(c => MATCH[slot](c) && okDist(c.id,utc(p.fecha)) && okFamilia(c,utc(p.fecha)) && (!pesos || pesos.includes(c.peso)) && (!tope || okTope(c,p)));
   const todosPesos = p => PESOS_DIA(p.dow).flat();
   const porNivel = (p, slot, tope) => { for (const g of PESOS_DIA(p.dow)) { const c = base(p, slot, tope, g); if (c.length) return c; } return []; };
   const elegir = lista => {
@@ -217,7 +227,7 @@ function generarCalendario({ mes, reglas, comidas, historial }) {
   };
   const masAntiguo = (p, pesos) => {
     const t = utc(p.fecha); let mejor = -1, lista = [];
-    activos.filter(c => !pesos || pesos.includes(c.peso)).forEach(c => {
+    activos.filter(c => (!pesos || pesos.includes(c.peso)) && okFamilia(c,t)).forEach(c => {
       const d = Math.min(Infinity, ...usadas.filter(u=>u.id===c.id).map(u=>Math.abs(u.t-t)));
       if (d > mejor) { mejor = d; lista = [c]; }
     });
@@ -309,6 +319,60 @@ const historialOtros = () => {
   return h;
 };
 
+function dibujarCalendario() {
+  const [y,m] = S.mes.split("-").map(Number);
+  const nd = new Date(y,m,0).getDate(), lead = (new Date(y,m-1,1).getDay()+6)%7;
+  const filas = Math.ceil((lead+nd)/7);
+  const W = 1200, mg = 40, cw = (W-2*mg)/7, ch = 200, top = 170;
+  const H = top + filas*ch + 70;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const g = cv.getContext("2d"), fam = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+  g.fillStyle = "#fff8f0"; g.fillRect(0,0,W,H);
+  g.fillStyle = "#b4451f"; g.fillRect(0,0,W,110);
+  const mes = nombreMes(S.mes); g.fillStyle = "#fff"; g.font = `700 54px ${fam}`; g.textBaseline = "middle";
+  g.fillText(mes.charAt(0).toUpperCase()+mes.slice(1), mg, 56);
+  g.font = `500 24px ${fam}`; g.textAlign = "right"; g.fillText("Almuerzos", W-mg, 56); g.textAlign = "left";
+  g.fillStyle = "#6b5648"; g.font = `700 24px ${fam}`; g.textAlign = "center";
+  ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado","Domingo"].forEach((n,i) => g.fillText(n, mg+cw*i+cw/2, 146));
+  g.textAlign = "left";
+  const rr = (x,yy,w,h,r) => { g.beginPath(); g.moveTo(x+r,yy); g.arcTo(x+w,yy,x+w,yy+h,r); g.arcTo(x+w,yy+h,x,yy+h,r); g.arcTo(x,yy+h,x,yy,r); g.arcTo(x,yy,x+w,yy,r); g.closePath(); };
+  const lineas = (txt, max) => {
+    const out = []; let cur = "";
+    txt.split(" ").forEach(w => {
+      while (g.measureText(w).width > max) { let k = w.length; while (k>1 && g.measureText(w.slice(0,k)+"-").width > max) k--; if (cur) { out.push(cur); cur = ""; } out.push(w.slice(0,k)+"-"); w = w.slice(k); }
+      const t = cur ? cur+" "+w : w;
+      if (g.measureText(t).width > max && cur) { out.push(cur); cur = w; } else cur = t;
+    });
+    if (cur) out.push(cur); return out;
+  };
+  for (let d=1; d<=nd; d++) {
+    const pos = lead+d-1, col = pos%7, fila = Math.floor(pos/7);
+    const x = mg+cw*col+3, yy = top+ch*fila+3, w = cw-6, h = ch-6;
+    rr(x,yy,w,h,14); g.fillStyle = col>=5 ? "#fbeee3" : "#ffffff"; g.fill(); g.strokeStyle = "#eaded3"; g.lineWidth = 2; g.stroke();
+    g.fillStyle = "#6b5648"; g.font = `700 24px ${fam}`; g.fillText(String(d), x+12, yy+26);
+    const c = comidaPor((S.cal.dias||{})[`${S.mes}-${pad(d)}`]);
+    g.fillStyle = "#2a1c14"; g.font = `600 22px ${fam}`;
+    lineas(c ? c.nombre : "—", w-24).slice(0,5).forEach((l,i) => g.fillText(l, x+12, yy+64+i*28));
+  }
+  g.fillStyle = "#6b5648"; g.font = `500 22px ${fam}`; g.textAlign = "center";
+  g.fillText("Planificador de almuerzos", W/2, H-32);
+  return cv;
+}
+async function compartirImagen() {
+  try {
+    const blob = await new Promise(res => dibujarCalendario().toBlob(res, "image/png"));
+    const nombre = `almuerzos-${S.mes}.png`;
+    const file = new File([blob], nombre, { type:"image/png" });
+    if (navigator.canShare && navigator.canShare({ files:[file] })) {
+      try { await navigator.share({ files:[file], title:`Almuerzos de ${nombreMes(S.mes)}` }); } catch (e) { if (e.name !== "AbortError") throw e; }
+    } else {
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      S.msg = "Imagen guardada en tus descargas."; render();
+    }
+  } catch (e) { S.error = "No se pudo crear la imagen: " + e.message; render(); }
+}
+
 function vistaCalendario() {
   const aviso = S.error ? `<div class="err">${esc(S.error)}</div>` : "";
   const mesBox = `<label class="f">Mes<input type="month" id="mes" value="${esc(S.mes)}" style="height:48px;border-radius:12px;border:1px solid var(--line);padding:0 14px;font-size:16px;background:#fff"></label>`;
@@ -373,11 +437,13 @@ function vistaCalendario() {
     <div class="chips"><button class="chip ${S.ver==="cuadro"?"on":""}" data-v="cuadro">Calendario</button><button class="chip ${S.ver==="lista"?"on":""}" data-v="lista">Lista</button></div>
     ${cuerpo}
     <button class="btn" id="guardar" ${S.sucio ? "" : "disabled style='opacity:.5'"}>${S.sucio ? "Guardar calendario" : "Calendario guardado"}</button>
+    <button class="btn2" id="compartir">Compartir como imagen</button>
     <button class="btn2" id="reglas">Cambiar reglas o mes · Generar de nuevo</button>
     ${navHtml()}`;
   attachNav();
   $app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { S.ver = b.dataset.v; vistaCalendario(); });
   $app.querySelectorAll("[data-f]").forEach(b => b.onclick = () => { S.diaSel = b.dataset.f; S.vista = "dia"; render(); });
+  document.getElementById("compartir").onclick = compartirImagen;
   document.getElementById("reglas").onclick = () => { S.modo = "reglas"; S.msg = ""; render(); };
   document.getElementById("guardar").onclick = async () => {
     try {
@@ -408,7 +474,11 @@ function vistaDia() {
     const cerca = otros.filter(o => Math.abs(o.t - t) < DIAS_ESPERA).sort((a,b) => Math.abs(a.t-t) - Math.abs(b.t-t))[0];
     const dow = (new Date(...f.split("-").map((x,i)=>i===1?x-1:+x)).getDay()+6)%7;
     const pesoMal = (dow<5 && c.peso===1) ? "Este plato tiene peso 1, pensado para los domingos." : (dow>=5 && c.peso>2) ? "Los fines de semana se prefieren platos de peso 1 o 2." : "";
-    document.getElementById("alerta").innerHTML = (pesoMal ? `<div class="aviso">${pesoMal}</div>` : "") + (cerca ? `<div class="aviso">Este plato sale otra vez a ${Math.abs(cerca.t - t)} días. La regla pide ${DIAS_ESPERA}.</div>` : "");
+    const fam = familiaDe(c), w = inicioSemana(t);
+    const choque = fam && [ ...Object.entries(S.cal.dias).filter(([ff]) => ff !== f).map(([ff,id]) => ({ t:utc(ff), id })), ...historialOtros() ]
+      .some(o => inicioSemana(o.t)===w && comidaPor(o.id) && familiaDe(comidaPor(o.id))===fam);
+    const famMal = choque ? `Esa semana ya sale otro plato de ${fam}. La regla es no repetirlo en la misma semana.` : "";
+    document.getElementById("alerta").innerHTML = (famMal ? `<div class="aviso">${famMal}</div>` : "") + (pesoMal ? `<div class="aviso">${pesoMal}</div>` : "") + (cerca ? `<div class="aviso">Este plato sale otra vez a ${Math.abs(cerca.t - t)} días. La regla pide ${DIAS_ESPERA}.</div>` : "");
   };
   sel.onchange = revisar; revisar();
   const volver = () => { S.vista = "lista"; render(); };
