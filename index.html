@@ -107,39 +107,46 @@ const INICIAL = [
 
 // ==== LOGICA
 const REGLAS_DEF = [
-  {id:"menestra",nombre:"Menestra",min:1,max:2},
-  {id:"presa",nombre:"Pollo en presa",min:1,max:2},
-  {id:"trozos",nombre:"Pollo en trozos",min:1,max:2},
-  {id:"otra",nombre:"Otra carne (res, cerdo, pescado)",min:1,max:2},
-  {id:"sin",nombre:"Sin carne",min:1,max:1}
+  {id:"menestra",nombre:"Menestra",per:"sem",min:1,max:2},
+  {id:"presa",nombre:"Pollo en presa",per:"sem",min:1,max:2},
+  {id:"trozos",nombre:"Pollo en trozos",per:"sem",min:1,max:2},
+  {id:"res",nombre:"Res",per:"sem",min:1,max:2},
+  {id:"sin",nombre:"Sin carne",per:"sem",min:1,max:1},
+  {id:"cp",nombre:"Cerdo o pescado",per:"mes",min:2,max:3}
 ];
 const MATCH = {
   menestra:c=>c.tipo==="Menestra",
   presa:c=>c.proteina==="Pollo"&&c.corte_pollo==="Presa",
   trozos:c=>c.proteina==="Pollo"&&c.corte_pollo==="Trozos",
-  otra:c=>["Res","Cerdo","Pescado"].includes(c.proteina),
+  res:c=>c.proteina==="Res",
+  cp:c=>c.proteina==="Cerdo"||c.proteina==="Pescado",
   sin:c=>c.proteina==="Sin carne"&&c.tipo!=="Menestra",
   libre:()=>true
 };
+// Pesos permitidos por dia (0=lunes ... 5=sabado, 6=domingo). Se prueba cada grupo en orden.
+const PESOS_DIA = dow => dow===6 ? [[1],[2]] : dow===5 ? [[2],[1]] : [[2,3,4]];
 const DIAS_ESPERA = 15;
 const pad = n => String(n).padStart(2,"0");
 const utc = f => { const [y,m,d] = f.split("-").map(Number); return Date.UTC(y,m-1,d)/86400000; };
 const shuffle = a => { a = a.slice(); for (let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; };
 
-function slotsSemana(n, reglas) {
+// nSem = dias de la semana dentro del mes; m = dias que quedan sin plato fijado; reserva = dias que deben quedar libres
+function slotsSemana(nSem, m, reserva, reglas) {
+  const sem = reglas.filter(r => r.per !== "mes");
+  const cap = Math.max(0, m - reserva);
   const cnt = {}; let total = 0;
-  reglas.forEach(r => { const mn = n===7 ? r.min : Math.round(r.min*n/7); cnt[r.id]=mn; total+=mn; });
-  while (total > n) {
-    const ids = Object.keys(cnt).filter(k=>cnt[k]>0);
+  sem.forEach(r => { const mn = nSem===7 ? r.min : Math.round(r.min*nSem/7); cnt[r.id]=mn; total+=mn; });
+  while (total > cap) {
+    const ids = Object.keys(cnt).filter(k=>cnt[k]>0); if (!ids.length) break;
     cnt[ids[Math.floor(Math.random()*ids.length)]]--; total--;
   }
-  shuffle(reglas).forEach(r => {
-    const mx = n===7 ? r.max : Math.max(cnt[r.id], Math.ceil(r.max*n/7));
-    while (cnt[r.id] < mx && total < n && Math.random() < 0.4) { cnt[r.id]++; total++; }
+  shuffle(sem).forEach(r => {
+    const mx = nSem===7 ? r.max : Math.max(cnt[r.id], Math.ceil(r.max*nSem/7));
+    while (cnt[r.id] < mx && total < cap && Math.random() < 0.4) { cnt[r.id]++; total++; }
   });
   const slots = [];
   Object.keys(cnt).forEach(k => { for (let i=0;i<cnt[k];i++) slots.push(k); });
-  while (slots.length < n) slots.push("libre");
+  while (slots.length < m) slots.push("libre");
   return slots;
 }
 
@@ -147,67 +154,92 @@ function slotsSemana(n, reglas) {
 function generarCalendario({ mes, reglas, comidas, historial }) {
   const [y,m] = mes.split("-").map(Number);
   const nd = new Date(y,m,0).getDate();
-  const semanas = {};
+  const todos = [], semanas = {};
   for (let d=1; d<=nd; d++) {
     const dow = (new Date(y,m-1,d).getDay()+6)%7;
-    (semanas[d-dow] = semanas[d-dow] || []).push({ fecha:`${mes}-${pad(d)}`, dow });
+    const o = { fecha:`${mes}-${pad(d)}`, dow };
+    todos.push(o); (semanas[d-dow] = semanas[d-dow] || []).push(o);
   }
+  const usadas = historial.slice();
+  const activos = comidas.filter(c => c.activo && (c.momento||"Almuerzo")==="Almuerzo");
+
+  // 1) Reglas mensuales (cerdo o pescado): se reparten en dias de lunes a sabado, separados entre si
+  const fijos = {};
+  reglas.filter(r => r.per === "mes").forEach(r => {
+    let k = r.min; while (k < r.max && Math.random() < 0.4) k++;
+    const el = shuffle(todos.filter(d => d.dow < 6 && !fijos[d.fecha]));
+    const elegidos = [];
+    el.forEach(d => { if (elegidos.length < k && elegidos.every(e => Math.abs(utc(e.fecha)-utc(d.fecha)) >= 8)) elegidos.push(d); });
+    el.forEach(d => { if (elegidos.length < k && !elegidos.includes(d)) elegidos.push(d); });
+    elegidos.forEach(d => { fijos[d.fecha] = r.id; });
+  });
+
+  // 2) Reglas semanales: el domingo siempre queda libre; el sabado tambien si se puede
   const asign = [];
   Object.entries(semanas).forEach(([sem,dias]) => {
     const n = dias.length;
-    const slots = shuffle(slotsSemana(n, reglas));
-    const fin = dias.filter(d=>d.dow>=5), resto = dias.filter(d=>d.dow<5);
-    fin.forEach(d => {
-      const iL = slots.indexOf("libre");
-      const i = (iL >= 0 && Math.random() < 0.6) ? iL : Math.floor(Math.random()*slots.length);
-      asign.push({ fecha:d.fecha, dow:d.dow, sem, n, slot:slots.splice(i,1)[0] });
-    });
-    shuffle(slots).forEach((s,i) => asign.push({ fecha:resto[i].fecha, dow:resto[i].dow, sem, n, slot:s }));
+    dias.filter(d => fijos[d.fecha]).forEach(d => asign.push({ fecha:d.fecha, dow:d.dow, sem, n, slot:fijos[d.fecha] }));
+    const libresD = dias.filter(d => !fijos[d.fecha]);
+    const slots = shuffle(slotsSemana(n, libresD.length, libresD.some(d=>d.dow===6) ? 1 : 0, reglas));
+    const puesto = (d, i) => asign.push({ fecha:d.fecha, dow:d.dow, sem, n, slot:slots.splice(i,1)[0] });
+    const dom = libresD.find(d => d.dow===6), sab = libresD.find(d => d.dow===5);
+    if (dom) puesto(dom, Math.max(0, slots.indexOf("libre")));
+    if (sab) {
+      let i = slots.indexOf("libre");
+      if (i < 0) {   // sin dia libre: el sabado lleva la regla que mas platos de peso 1-2 tenga
+        let mejor = -1; i = 0;
+        slots.forEach((s,j) => { const sc = activos.filter(c => MATCH[s](c) && c.peso <= 2).length + Math.random()*0.5; if (sc > mejor) { mejor = sc; i = j; } });
+      }
+      puesto(sab, i);
+    }
+    const sem5 = libresD.filter(d => d.dow < 5);
+    shuffle(slots).forEach((s,i) => asign.push({ fecha:sem5[i].fecha, dow:sem5[i].dow, sem, n, slot:s }));
   });
 
-  const usadas = historial.slice();
-  const activos = comidas.filter(c => c.activo && (c.momento||"Almuerzo")==="Almuerzo");
-  const cont = {};                                   // semana -> regla -> veces
+  // 3) Elegir platos
+  const cont = {};                                   // semana -> regla -> veces ; "mes" -> regla -> veces
   const catDe = c => (reglas.find(r => MATCH[r.id] && MATCH[r.id](c)) || {}).id || null;
   const maxSem = (r,n) => n===7 ? r.max : Math.max(Math.round(r.min*n/7), Math.ceil(r.max*n/7));
   const okDist = (id,t) => !usadas.some(u => u.id===id && Math.abs(u.t-t) < DIAS_ESPERA);
-  const okTope = (c,p) => {                          // un dia libre no debe pasar el maximo semanal
+  const okTope = (c,p) => {                          // un dia libre no debe pasar el maximo de ninguna regla
     const cat = catDe(c); if (!cat) return true;
     const r = reglas.find(x => x.id===cat);
-    return ((cont[p.sem]||{})[cat]||0) < maxSem(r,p.n);
+    return r.per === "mes" ? ((cont.mes||{})[cat]||0) < r.max : ((cont[p.sem]||{})[cat]||0) < maxSem(r,p.n);
   };
-  const cands = (p, slot, tope) => activos.filter(c => MATCH[slot](c) && okDist(c.id,utc(p.fecha)) && (!tope || okTope(c,p)));
-  const elegir = (lista,fin) => {
-    const w = lista.map(c => c.peso * (fin && c.peso===1 ? 3 : 1));
+  const base = (p, slot, tope, pesos) => activos.filter(c => MATCH[slot](c) && okDist(c.id,utc(p.fecha)) && (!pesos || pesos.includes(c.peso)) && (!tope || okTope(c,p)));
+  const todosPesos = p => PESOS_DIA(p.dow).flat();
+  const porNivel = (p, slot, tope) => { for (const g of PESOS_DIA(p.dow)) { const c = base(p, slot, tope, g); if (c.length) return c; } return []; };
+  const elegir = lista => {
+    const w = lista.map(c => c.peso);
     let r = Math.random()*w.reduce((a,b)=>a+b,0);
     for (let i=0;i<lista.length;i++){ r-=w[i]; if (r<=0) return lista[i]; }
     return lista[lista.length-1];
+  };
+  const masAntiguo = (p, pesos) => {
+    const t = utc(p.fecha); let mejor = -1, lista = [];
+    activos.filter(c => !pesos || pesos.includes(c.peso)).forEach(c => {
+      const d = Math.min(Infinity, ...usadas.filter(u=>u.id===c.id).map(u=>Math.abs(u.t-t)));
+      if (d > mejor) { mejor = d; lista = [c]; }
+    });
+    return lista;
   };
   const nombreRegla = id => (reglas.find(r=>r.id===id)||{nombre:"libre"}).nombre;
   const dias = {}, avisos = [];
   const pend = asign.slice();
   while (pend.length) {
-    let bi = 0, bc = null;
-    pend.forEach((p,i) => { const c = cands(p, p.slot, p.slot==="libre"); if (!bc || c.length < bc.length) { bc = c; bi = i; } });
-    const p = pend.splice(bi,1)[0], t = utc(p.fecha);
-    let lista = bc, nota = null;
-    if (!lista.length) {
-      lista = cands(p, "libre", true);
-      nota = `${p.fecha}: no había plato disponible para "${nombreRegla(p.slot)}"; se eligió otro.`;
-    }
-    if (!lista.length) lista = cands(p, "libre", false);
-    if (!lista.length && activos.length) {
-      let mejor = -1;
-      activos.forEach(c => {
-        const d = Math.min(Infinity, ...usadas.filter(u=>u.id===c.id).map(u=>Math.abs(u.t-t)));
-        if (d > mejor) { mejor = d; lista = [c]; }
-      });
-      nota = `${p.fecha}: todos los platos estaban dentro de ${DIAS_ESPERA} días; se eligió el menos reciente.`;
-    }
+    let bi = 0, bn = Infinity;
+    pend.forEach((p,i) => { const n = base(p, p.slot, p.slot==="libre", todosPesos(p)).length; if (n < bn) { bn = n; bi = i; } });
+    const p = pend.splice(bi,1)[0];
+    let lista = porNivel(p, p.slot, p.slot==="libre"), nota = null;
+    if (!lista.length) { lista = porNivel(p, "libre", true); nota = `${p.fecha}: no había plato disponible para "${nombreRegla(p.slot)}"; se eligió otro.`; }
+    if (!lista.length) lista = porNivel(p, "libre", false);
+    if (!lista.length) { lista = masAntiguo(p, todosPesos(p)); nota = `${p.fecha}: todos los platos permitidos estaban dentro de ${DIAS_ESPERA} días; se eligió el menos reciente.`; }
+    if (!lista.length) { lista = masAntiguo(p, null); nota = `${p.fecha}: no quedaban platos con el peso que corresponde a ese día; revisa este día.`; }
     if (!lista.length) { avisos.push(`${p.fecha}: no hay platos activos.`); continue; }
-    const c = elegir(lista, p.dow>=5);
-    dias[p.fecha] = c.id; usadas.push({ t, id:c.id });
-    const cat = catDe(c); if (cat) { cont[p.sem] = cont[p.sem]||{}; cont[p.sem][cat] = (cont[p.sem][cat]||0)+1; }
+    const c = elegir(lista);
+    dias[p.fecha] = c.id; usadas.push({ t:utc(p.fecha), id:c.id });
+    const cat = catDe(c);
+    if (cat) { const r = reglas.find(x => x.id===cat); const k = r.per==="mes" ? "mes" : p.sem; cont[k] = cont[k]||{}; cont[k][cat] = (cont[k][cat]||0)+1; }
     if (nota) avisos.push(nota);
   }
   return { dias, avisos };
@@ -243,7 +275,7 @@ onAuthStateChanged(auth, async user => {
         render();
       }, () => { S.calListo = true; });
     S.unsub = [u1, u2];
-    try { const r = await getDoc(doc(db, "config", "reglas")); if (r.exists() && Array.isArray(r.data().reglas)) { S.reglas = r.data().reglas; render(); } } catch (e) {}
+    try { const r = await getDoc(doc(db, "config", "reglas")); if (r.exists() && Array.isArray(r.data().reglas) && REGLAS_DEF.every(d => r.data().reglas.some(x => x.id === d.id))) { S.reglas = r.data().reglas; render(); } } catch (e) {}
   }
   render();
 });
@@ -282,15 +314,15 @@ function vistaCalendario() {
   const mesBox = `<label class="f">Mes<input type="month" id="mes" value="${esc(S.mes)}" style="height:48px;border-radius:12px;border:1px solid var(--line);padding:0 14px;font-size:16px;background:#fff"></label>`;
   if (S.modo === "reglas") {
     const stp = (i,k,v) => `<span class="stp"><button data-i="${i}" data-k="${k}" data-d="-1" aria-label="Menos">−</button><span>${v}</span><button data-i="${i}" data-k="${k}" data-d="1" aria-label="Más">+</button></span>`;
-    const sumMin = S.reglas.reduce((a,r) => a + r.min, 0);
+    const sumMin = S.reglas.filter(r => r.per !== "mes").reduce((a,r) => a + r.min, 0);
     $app.innerHTML = `
       <h1>Calendario</h1>
       ${aviso}
       ${mesBox}
       <div class="sec"><b>Reglas por semana</b>
-        <span class="mute">Cuántas veces puede salir cada característica en una semana.</span>
-        ${S.reglas.map((r,i) => `<div class="rule"><span>${esc(r.nombre)}</span><span style="display:flex;gap:12px;align-items:center"><span class="mute">Mín</span>${stp(i,"min",r.min)}<span class="mute">Máx</span>${stp(i,"max",r.max)}</span></div>`).join("")}
-        <span class="mute">Los mínimos suman ${sumMin} de 7 días. Los días que sobran quedan libres.</span>
+        <span class="mute">Cuántas veces puede salir cada característica en una semana (o en el mes, donde dice "por mes").</span>
+        ${S.reglas.map((r,i) => `<div class="rule"><span>${esc(r.nombre)}${r.per==="mes" ? ` <span class="mute">(por mes)</span>` : ""}</span><span style="display:flex;gap:12px;align-items:center"><span class="mute">Mín</span>${stp(i,"min",r.min)}<span class="mute">Máx</span>${stp(i,"max",r.max)}</span></div>`).join("")}
+        <span class="mute">Los mínimos semanales suman ${sumMin} de 7 días. Los días que sobran quedan libres: el domingo siempre, con platos de peso 1.</span>
       </div>
       ${S.cal ? `<button class="btn2" id="vercal">Ver el calendario de ${esc(nombreMes(S.mes))}</button>` : ""}
       <button class="btn" id="generar">Generar almuerzos</button>
@@ -299,7 +331,7 @@ function vistaCalendario() {
     document.getElementById("mes").onchange = e => { if (e.target.value) { cargarMes(e.target.value); render(); } };
     $app.querySelectorAll(".stp button").forEach(b => b.onclick = () => {
       const r = S.reglas[+b.dataset.i], k = b.dataset.k;
-      r[k] = Math.max(0, Math.min(7, r[k] + +b.dataset.d));
+      r[k] = Math.max(0, Math.min(r.per==="mes" ? 10 : 7, r[k] + +b.dataset.d));
       if (r.min > r.max) { if (k === "min") r.max = r.min; else r.min = r.max; }
       vistaCalendario();
     });
@@ -374,7 +406,9 @@ function vistaDia() {
     Object.entries(S.cal.dias).forEach(([ff,id]) => { if (ff !== f && id === c.id) otros.push({ t:utc(ff), ff }); });
     historialOtros().forEach(h => { if (h.id === c.id) otros.push({ t:h.t, ff:null }); });
     const cerca = otros.filter(o => Math.abs(o.t - t) < DIAS_ESPERA).sort((a,b) => Math.abs(a.t-t) - Math.abs(b.t-t))[0];
-    document.getElementById("alerta").innerHTML = cerca ? `<div class="aviso">Este plato sale otra vez a ${Math.abs(cerca.t - t)} días. La regla pide ${DIAS_ESPERA}.</div>` : "";
+    const dow = (new Date(...f.split("-").map((x,i)=>i===1?x-1:+x)).getDay()+6)%7;
+    const pesoMal = (dow<5 && c.peso===1) ? "Este plato tiene peso 1, pensado para los domingos." : (dow>=5 && c.peso>2) ? "Los fines de semana se prefieren platos de peso 1 o 2." : "";
+    document.getElementById("alerta").innerHTML = (pesoMal ? `<div class="aviso">${pesoMal}</div>` : "") + (cerca ? `<div class="aviso">Este plato sale otra vez a ${Math.abs(cerca.t - t)} días. La regla pide ${DIAS_ESPERA}.</div>` : "");
   };
   sel.onchange = revisar; revisar();
   const volver = () => { S.vista = "lista"; render(); };
